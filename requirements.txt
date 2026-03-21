@@ -1,0 +1,15 @@
+numpy
+pandas
+pandas-ta
+ccxt
+python-telegram-bot>=20.0
+python-dotenv
+aiohttp
+websockets
+joblib
+scikit-learn
+# Optional ML libraries – install if you want the full AI ensemble
+torch
+transformers
+lightgbm
+xgboost
