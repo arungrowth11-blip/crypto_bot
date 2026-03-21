@@ -5,7 +5,6 @@ Includes: Voting Ensemble (XGB/LGB/RF), FinBERT Sentiment, Kronos, Helformer,
 Live WebSocket Engine, AI Regime Detection (KMeans), Market Intelligence (OI/Funding),
 Portfolio Allocator, Smart Execution (Limit/Iceberg), ATR Trailing, and more.
 FIXES: Non‑blocking ML model loading, division‑by‑zero guard in /positions.
-"""
 
 import asyncio
 import sqlite3
@@ -74,7 +73,7 @@ except ImportError:
 load_dotenv()
 
 # =============================================================
-# CONFIGURATION – Read from .env
+# CONFIGURATION
 # =============================================================
 class Config:
     # Telegram
@@ -82,7 +81,7 @@ class Config:
     OWNER_ID = int(os.getenv("CRYPTO_OWNER_ID", "0"))
     GROUP_ID = int(os.getenv("CRYPTO_GROUP_ID", "0"))
 
-    # Exchange API (optional – only needed for real trading)
+    # Exchange API (optional)
     BINANCE_API_KEY = os.getenv("BINANCE_API_KEY", "")
     BINANCE_SECRET = os.getenv("BINANCE_SECRET", "")
 
@@ -100,7 +99,6 @@ class Config:
     MAX_CONCURRENT_TRADES = int(os.getenv("MAX_CONCURRENT_TRADES", "30"))
     MAX_POSITION_SIZE = float(os.getenv("MAX_POSITION_SIZE", "0.02"))
     MAX_POSITIONS_PER_SYMBOL = int(os.getenv("MAX_POSITIONS_PER_SYMBOL", "3"))
-    CORRELATION_THRESHOLD = float(os.getenv("CORRELATION_THRESHOLD", "0.90"))
     TRAILING_STOP_LOSS_ENABLED = os.getenv("TRAILING_STOP_LOSS_ENABLED", "true").lower() == "true"
     TRAILING_STOP_LOSS_PERCENT = float(os.getenv("TRAILING_STOP_LOSS_PERCENT", "0.025"))
     TRAILING_SL_ACTIVATION = float(os.getenv("TRAILING_SL_ACTIVATION", "0.015"))
@@ -172,36 +170,35 @@ class Config:
     MAX_LEVERAGE = int(os.getenv("MAX_LEVERAGE", "15"))
     MAX_CONSECUTIVE_LOSSES = int(os.getenv("MAX_CONSECUTIVE_LOSSES", "4"))
     DRAWDOWN_PROTECTION_ENABLED = os.getenv("DRAWDOWN_PROTECTION_ENABLED", "true").lower() == "true"
-    WEB_SERVER_PORT = int(os.getenv("PORT", "8080"))
+    WEB_SERVER_PORT = int(os.getenv("PORT", "10000"))  # Render uses PORT environment variable
 
-    # ========== v4 CONFIG ==========
-    # Liquidity & spread filters
+    # v4 config
     LIQUIDITY_MIN_VOL = float(os.getenv("LIQUIDITY_MIN_VOL", "5000000"))
     MAX_SPREAD = float(os.getenv("MAX_SPREAD", "0.002"))
     MIN_CONFIDENCE = float(os.getenv("MIN_CONFIDENCE", "0.55"))
     FUNDING_THRESHOLD = float(os.getenv("FUNDING_THRESHOLD", "0.01"))
 
-    # Adaptive RR
     RR_BASE_TRENDING = float(os.getenv("RR_BASE_TRENDING", "2.5"))
     RR_BASE_NORMAL = float(os.getenv("RR_BASE_NORMAL", "1.5"))
 
-    # ATR Trailing
     ATR_TRAILING_ENABLED = os.getenv("ATR_TRAILING_ENABLED", "true").lower() == "true"
     ATR_TRAILING_MULT = float(os.getenv("ATR_TRAILING_MULT", "1.5"))
 
-    # WebSocket
     WEBSOCKET_ENABLED = os.getenv("WEBSOCKET_ENABLED", "true").lower() == "true"
 
 config = Config()
 
 # =============================================================
-# LOGGING – UTF-8 file handler
+# LOGGING – safe level conversion
 # =============================================================
+log_level_str = config.LOG_LEVEL.upper()
+log_level = getattr(logging, log_level_str, logging.INFO)
+
 log_file = "power_bot_v4.log"
 file_handler = logging.FileHandler(log_file, encoding='utf-8')
 console_handler = logging.StreamHandler(sys.stdout)
 logging.basicConfig(
-    level=getattr(logging, config.LOG_LEVEL),
+    level=log_level,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     handlers=[file_handler, console_handler]
 )
@@ -302,12 +299,22 @@ class Database:
 db = Database(config.DB_PATH)
 
 # =============================================================
-# EXCHANGE CLIENT (unchanged)
+# EXCHANGE CLIENT – public spot first, futures optional
 # =============================================================
 class Exchange:
     def __init__(self):
-        self.futures = ccxt.binance({'enableRateLimit': True, 'options': {'defaultType': 'future'}, 'apiKey': config.BINANCE_API_KEY, 'secret': config.BINANCE_SECRET})
-        self.spot = ccxt.binance({'enableRateLimit': True, 'options': {'defaultType': 'spot'}, 'apiKey': config.BINANCE_API_KEY, 'secret': config.BINANCE_SECRET})
+        # Always create spot client (public)
+        self.spot = ccxt.binance({'enableRateLimit': True, 'options': {'defaultType': 'spot'}})
+        # Only create futures client if keys provided
+        if config.BINANCE_API_KEY and config.BINANCE_SECRET:
+            self.futures = ccxt.binance({
+                'enableRateLimit': True,
+                'options': {'defaultType': 'future'},
+                'apiKey': config.BINANCE_API_KEY,
+                'secret': config.BINANCE_SECRET
+            })
+        else:
+            self.futures = None
         self.cache = {}
 
     async def fetch_ohlcv(self, symbol, timeframe=None, limit=200):
@@ -318,14 +325,24 @@ class Exchange:
         if cache_key in self.cache and time.time() - self.cache[cache_key]['ts'] < config.CACHE_TTL:
             return self.cache[cache_key]['data']
 
-        for client, name in [(self.futures, "futures"), (self.spot, "spot")]:
+        # Try spot first (public)
+        if self.spot:
             try:
-                ohlcv = await client.fetch_ohlcv(exchange_symbol, timeframe, limit=limit)
+                ohlcv = await self.spot.fetch_ohlcv(exchange_symbol, timeframe, limit=limit)
                 if ohlcv and len(ohlcv) > 0:
                     self.cache[cache_key] = {'data': ohlcv, 'ts': time.time()}
                     return ohlcv
             except Exception as e:
-                logger.debug(f"{symbol} ({timeframe}) via {name} failed: {e}")
+                logger.debug(f"{symbol} ({timeframe}) via spot failed: {e}")
+        # Try futures if available
+        if self.futures:
+            try:
+                ohlcv = await self.futures.fetch_ohlcv(exchange_symbol, timeframe, limit=limit)
+                if ohlcv and len(ohlcv) > 0:
+                    self.cache[cache_key] = {'data': ohlcv, 'ts': time.time()}
+                    return ohlcv
+            except Exception as e:
+                logger.debug(f"{symbol} ({timeframe}) via futures failed: {e}")
         return []
 
     async def fetch_multitimeframe_ohlcv(self, symbol, timeframes=None, limit=100):
@@ -342,41 +359,56 @@ class Exchange:
 
     async def fetch_ticker(self, symbol):
         exchange_symbol = symbol.replace('/', '')
-        for client, name in [(self.futures, "futures"), (self.spot, "spot")]:
+        if self.spot:
             try:
-                return await client.fetch_ticker(exchange_symbol)
+                return await self.spot.fetch_ticker(exchange_symbol)
+            except Exception:
+                pass
+        if self.futures:
+            try:
+                return await self.futures.fetch_ticker(exchange_symbol)
             except Exception:
                 pass
         return None
 
     async def fetch_tickers(self):
-        try:
-            tickers = await self.futures.fetch_tickers()
-            if tickers and len(tickers) > 0:
-                return tickers
-        except Exception as e:
+        if self.spot:
             try:
                 tickers = await self.spot.fetch_tickers()
                 if tickers:
                     return tickers
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug(f"Spot tickers fetch failed: {e}")
+        if self.futures:
+            try:
+                tickers = await self.futures.fetch_tickers()
+                if tickers:
+                    return tickers
+            except Exception as e:
+                logger.debug(f"Futures tickers fetch failed: {e}")
         return None
 
     async def fetch_order_book(self, symbol, limit=None):
         if limit is None:
             limit = config.ORDERBOOK_DEPTH
         exchange_symbol = symbol.replace('/', '')
-        for client, name in [(self.futures, "futures"), (self.spot, "spot")]:
+        if self.spot:
             try:
-                return await client.fetch_order_book(exchange_symbol, limit)
+                return await self.spot.fetch_order_book(exchange_symbol, limit)
+            except Exception:
+                pass
+        if self.futures:
+            try:
+                return await self.futures.fetch_order_book(exchange_symbol, limit)
             except Exception:
                 pass
         return None
 
     async def close(self):
-        await self.futures.close()
-        await self.spot.close()
+        if self.futures:
+            await self.futures.close()
+        if self.spot:
+            await self.spot.close()
 
 exchange = Exchange()
 
@@ -384,7 +416,6 @@ exchange = Exchange()
 # HELPER: Dynamic price formatting (for micro‑cap coins)
 # =============================================================
 def _format_price(price: float) -> str:
-    """Format price based on magnitude to avoid '0.0000' for very small numbers."""
     if price == 0:
         return "0"
     if price < 0.0001:
@@ -683,7 +714,7 @@ class OrderBookAnalyzer:
         return multiplier, analysis
 
 # =============================================================
-# ML ENSEMBLE – FIXED: non‑blocking loading
+# ML ENSEMBLE – non‑blocking loading
 # =============================================================
 class MLEnsemble:
     def __init__(self):
@@ -1258,7 +1289,7 @@ async def safe_send(chat_id: int, text: str):
         logger.error(f"Telegram Send Error: {e}")
 
 # =============================================================
-# TELEGRAM COMMANDS – FIXED /positions with zero guard
+# TELEGRAM COMMANDS (with fixes)
 # =============================================================
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = (
@@ -1461,7 +1492,7 @@ async def signal_debug(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await safe_send(update.message.chat_id, final_msg)
 
 # =============================================================
-# DEBUG SIGNAL (uses _format_price)
+# DEBUG SIGNAL
 # =============================================================
 async def debug_signal(symbol: str) -> str:
     base_symbol = symbol.split('/')[0]
@@ -1535,7 +1566,6 @@ async def debug_signal(symbol: str) -> str:
     if pos_size <= 0:
         return f"{symbol}: ❌ Position size zero (entry={avg_entry}, SL={base_signal['sl']})."
 
-    # Format targets with dynamic formatter
     targets_str = ' - '.join([_format_price(t) for t in base_signal['tps']])
     msg = (
         f"{symbol}: ✅ Signal would be generated!\n"
@@ -2179,7 +2209,7 @@ async def post_daily_report():
             logger.error(f"Error in daily report: {e}")
 
 # =============================================================
-# WEB SERVER
+# WEB SERVER (binds to Render PORT)
 # =============================================================
 web_runner = None
 
@@ -2248,7 +2278,12 @@ def main():
         loop.run_until_complete(application.start())
         loop.run_until_complete(application.updater.start_polling())
 
+        loop.run_until_complete(risk_manager.load_state())
         loop.run_until_complete(restart_monitors())
+
+        # Start web server EARLY so Render detects open port
+        web_task = loop.create_task(start_web_server())
+        background_tasks.append(web_task)
 
         event_bus = EventBus()
         stream_processor = StreamProcessor(event_bus)
@@ -2264,8 +2299,6 @@ def main():
         background_tasks.append(loop.create_task(scheduled_scan()))
         background_tasks.append(loop.create_task(post_market_analysis()))
         background_tasks.append(loop.create_task(post_morning_brief()))
-        web_task = loop.create_task(start_web_server())
-        background_tasks.append(web_task)
         if config.DAILY_REPORT_ENABLED:
             background_tasks.append(loop.create_task(post_daily_report()))
 
