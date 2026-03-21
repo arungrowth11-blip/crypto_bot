@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """
 POWER CRYPTO BOT – INSTITUTIONAL GRADE v4.0 (ULTIMATE SINGLE‑FILE EDITION)
-Includes: Voting Ensemble (XGB/LGB/RF), FinBERT Sentiment, Kronos, Helformer,
-Live WebSocket Engine, AI Regime Detection (KMeans), Market Intelligence (OI/Funding),
-Portfolio Allocator, Smart Execution (Limit/Iceberg), ATR Trailing, and more.
-FIXES: Non‑blocking ML model loading, division‑by‑zero guard in /positions.
+Final version for Render – web server starts first, no port binding delay.
+"""
 
 import asyncio
 import sqlite3
@@ -2278,12 +2276,13 @@ def main():
         loop.run_until_complete(application.start())
         loop.run_until_complete(application.updater.start_polling())
 
-        loop.run_until_complete(risk_manager.load_state())
-        loop.run_until_complete(restart_monitors())
-
-        # Start web server EARLY so Render detects open port
+        # Start web server IMMEDIATELY to bind port
         web_task = loop.create_task(start_web_server())
         background_tasks.append(web_task)
+
+        # Then load state and monitors (may take time)
+        loop.run_until_complete(risk_manager.load_state())
+        loop.run_until_complete(restart_monitors())
 
         event_bus = EventBus()
         stream_processor = StreamProcessor(event_bus)
