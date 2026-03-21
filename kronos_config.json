@@ -1,0 +1,23 @@
+{
+  "kronos_models": {
+    "Kronos-mini": {
+      "path": "C:\\Users\\Tewatia\\Desktop\\crypto_bot\\models\\Kronos-mini",
+      "tokenizer_path": null,
+      "context_length": 2048,
+      "size_mb": 16
+    },
+    "Kronos-small": {
+      "path": "C:\\Users\\Tewatia\\Desktop\\crypto_bot\\models\\Kronos-small",
+      "tokenizer_path": null,
+      "context_length": 512,
+      "size_mb": 95
+    },
+    "Kronos-base": {
+      "path": "C:\\Users\\Tewatia\\Desktop\\crypto_bot\\models\\Kronos-base",
+      "tokenizer_path": null,
+      "context_length": 512,
+      "size_mb": 400
+    }
+  },
+  "downloaded_at": "Tue Mar 10 22:55:19 2026"
+}
